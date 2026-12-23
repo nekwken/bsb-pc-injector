@@ -1,7 +1,7 @@
 ﻿// SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 BSB PC client injector contributors
 //
-// Tray.cs — 托盘图标（WinForms NotifyIcon 跑在 WPF 的 dispatcher 线程上）。
+// Tray.cs — 托盘图标（TrayIconHost 直接管理 Shell_NotifyIcon，自愈注册）。
 // 与设置窗口同进程：菜单里的「打开设置窗口」直接显示窗口，不再另起进程。
 //
 // 注意：后端调用一律 await，绝不在 UI 线程上 .Result/.GetResult() 阻塞——
@@ -17,7 +17,7 @@ namespace BsbApp;
 
 internal static class Tray
 {
-    private static NotifyIcon _icon;
+    private static TrayIconHost _trayHost;
     private static ToolStripMenuItem _statusItem;
     private static ToolStripMenuItem _updateItem;
     private static ToolStripMenuItem _checkItem;
@@ -63,7 +63,7 @@ internal static class Tray
         _stopItem.Click += async (_, _) => await RunAsync("injector-stop");
         logItem.Click += (_, _) => OpenPath("logs");
         projectItem.Click += (_, _) => OpenPath("project");
-        exitItem.Click += (_, _) => { if (_icon != null) _icon.Visible = false; Program.Shutdown(); };
+        exitItem.Click += (_, _) => { try { _trayHost?.Dispose(); } catch { } Program.Shutdown(); };
 
         _updateItem.Click += async (_, _) =>
         {
@@ -82,14 +82,14 @@ internal static class Tray
 
         menu.Opening += async (_, _) => await RefreshStatusAsync();
 
-        _icon = new NotifyIcon
+        // 不用 WinForms NotifyIcon：它在任务栏未就绪/explorer 重启后会丢失图标且不重试。
+        // TrayIconHost 自己监听 TaskbarCreated + 定时检查 Shell_NotifyIconGetRect。
+        _trayHost = new TrayIconHost(LoadIcon(), "空降助手");
+        _trayHost.Activated += () => App.ShowMainWindow();
+        _trayHost.RightClicked += () =>
         {
-            Icon = LoadIcon(),
-            Text = "空降助手",
-            Visible = true,
-            ContextMenuStrip = menu
+            try { menu.Show(Cursor.Position); } catch { }
         };
-        _icon.DoubleClick += (_, _) => App.ShowMainWindow();
 
         // 启动后的初始化放到后台，别拖住主窗口显示
         _ = Task.Run(async () =>
@@ -128,15 +128,20 @@ internal static class Tray
     {
         if (_statusItem == null) return;
         OnUi(() => _statusItem.Text = "状态：读取中…");
-        var portOpen = PortOpen(9222);
-        var running = await InjectorRunningAsync();
+        // 一次 get-state 同时拿到注入器进程数和实际调试端口，别为端口再起一次 PowerShell
+        var state = await Backend.CallAsync("get-state", null, 15000);
+        var running = state != null && state.Value.TryGetProperty("injector", out var inj)
+            && inj.ValueKind == JsonValueKind.Object && Backend.Int(inj, "count") > 0;
+        var port = state != null ? Backend.Int(state.Value, "port", 9222) : 9222;
+        if (port <= 0 || port > 65535) port = 9222;
+        var portOpen = PortOpen(port);
 
         OnUi(() =>
         {
             _statusItem.Text = running
                 ? (portOpen ? "状态：注入器运行中 · 客户端已连接" : "状态：注入器运行中 · 等待客户端")
                 : "状态：注入器已停止";
-            if (_icon != null) _icon.Text = "空降助手 · " + _statusItem.Text.Substring(3);
+            _trayHost?.SetTooltip("空降助手 · " + _statusItem.Text.Substring(3));
             _startItem.Enabled = !running && !_busy;
             _restartItem.Enabled = running && !_busy;
             _stopItem.Enabled = running && !_busy;
@@ -210,7 +215,7 @@ internal static class Tray
             {
                 OnUi(() =>
                 {
-                    try { _icon?.ShowBalloonTip(6000, "空降助手", "插件有新版本 v" + latest + "，右键托盘可自动更新", ToolTipIcon.Info); } catch { }
+                    try { _trayHost?.ShowBalloon("空降助手", "插件有新版本 v" + latest + "，右键托盘可自动更新"); } catch { }
                 });
             }
             return true;

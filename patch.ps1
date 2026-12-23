@@ -39,6 +39,9 @@ $LogDir = Join-Path $StateRoot "logs"
 $PayloadRuntime = Join-Path $StateRoot "payload"
 $StatePath = Join-Path $StateRoot "state.json"
 $RuntimeDir = Join-Path $PatcherRoot "runtime"
+# 端口沿用 state.json 里已有的设置：安装器「启动方式」页改过的端口不能被 patch 覆盖回 9222
+$DebugPort = Get-StoredDebugPort -StatePath $StatePath
+if ($DebugPort -le 0) { $DebugPort = 9222 }
 New-Item -ItemType Directory -Force -Path $StateRoot, $LogDir, $PayloadRuntime | Out-Null
 $logFile = Join-Path $LogDir ("runtime-install-{0:yyyyMMdd-HHmmss}.log" -f (Get-Date))
 Start-Transcript -Path $logFile -Append | Out-Null
@@ -99,7 +102,7 @@ try {
 
     # 无感模式下不需要专用图标（快捷方式已就地带上调试端口），所以默认不再创建；
     # 需要旧的「哔哩哔哩-BSB」图标时加 -WithLaunchers。
-    $launcherArgs = "--remote-debugging-port=9222 --remote-allow-origins=*"
+    $launcherArgs = "--remote-debugging-port=$DebugPort --remote-allow-origins=*"
     if ($WithLaunchers) {
         Write-Step "Create launcher shortcuts"
         $desktop = [Environment]::GetFolderPath("Desktop")
@@ -131,7 +134,7 @@ try {
     if ($NoAutostart) {
         Write-Warn2 "skipped (-NoAutostart)"
     } else {
-        $args = "--remote-debugging-port=9222 --remote-allow-origins=*"
+        $args = "--remote-debugging-port=$DebugPort --remote-allow-origins=*"
         $fixed = 0
         foreach ($r in (Update-BilibiliShortcutArgs -ExePath $exe.FullName -Arguments $args)) {
             if ($r.Error) { Write-Warn2 "$(Split-Path $r.Path -Leaf): $($r.Error)" }
@@ -178,6 +181,7 @@ pause
         installRoot          = $root
         exePath              = $exe.FullName
         launcherArgs         = $launcherArgs
+        debugPort            = $DebugPort
         payloadVersion       = $manifest.version
         lastConfiguredAt     = (Get-Date).ToString("o")
         logFile              = $logFile

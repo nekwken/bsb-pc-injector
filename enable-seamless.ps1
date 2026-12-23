@@ -20,7 +20,8 @@ param(
     [string]$InstallRoot,
     [switch]$Uninstall,
     [switch]$NoStart,
-    [switch]$NoTray     # autostart the injector directly, without the tray icon
+    [switch]$NoTray,          # autostart the injector directly, without the tray icon
+    [switch]$CleanShortcuts   # with -Uninstall: strip the debug-port args from client shortcuts
 )
 
 $ErrorActionPreference = "Stop"
@@ -31,7 +32,10 @@ $PatcherRoot = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
 
 $StateRoot = Get-StateRoot
 $StatePath = Join-Path $StateRoot "state.json"
-$DebugArgs = "--remote-debugging-port=9222 --remote-allow-origins=*"
+# 端口沿用 state.json 里已有的设置（安装器「启动方式」页改过就是这个端口），没有记录才用 9222
+$DebugPort = Get-StoredDebugPort -StatePath $StatePath
+if ($DebugPort -le 0) { $DebugPort = 9222 }
+$DebugArgs = "--remote-debugging-port=$DebugPort --remote-allow-origins=*"
 
 function Write-Step($m) { Write-Host "==> $m" -ForegroundColor Cyan }
 function Write-Ok($m) { Write-Host "  [OK] $m" -ForegroundColor Green }
@@ -40,6 +44,10 @@ function Write-Warn2($m) { Write-Host "  [!] $m" -ForegroundColor Yellow }
 Write-Host ""
 Write-Host "BSB Seamless Startup" -ForegroundColor Magenta
 Write-Host ""
+
+if ($CleanShortcuts -and -not $Uninstall) {
+    Write-Warn2 "-CleanShortcuts 只和 -Uninstall 一起用；这次忽略（安装流程本身会写回调试端口）。"
+}
 
 # --- resolve client exe ---------------------------------------------------
 $exePath = $null
@@ -77,8 +85,37 @@ if ($Uninstall) {
     $stale | ForEach-Object { try { Stop-Process -Id $_.ProcessId -Force -ErrorAction Stop; Write-Ok "stopped PID $($_.ProcessId)" } catch {} }
 
     Write-Host ""
-    Write-Warn2 "Shortcuts were left as they are (they still pass the debug port)."
-    Write-Host "  To strip the argument too, run: .\enable-seamless.ps1 -Uninstall -CleanShortcuts"
+    if ($CleanShortcuts) {
+        Write-Step "Strip the debug port from client shortcuts"
+        # 复用安装器后端：它知道用户级/系统级快捷方式的区别，C:\ProgramData 的自己走 UAC 提权
+        $backend = Join-Path $PatcherRoot "tools\InstallerActions.ps1"
+        $out = @()
+        try {
+            $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $backend -Action shortcut-args -Remove 2>&1
+        } catch {
+            $out = @("$($_.Exception.Message)")
+        }
+        $text = ($out | ForEach-Object { "$_" }) -join "`n"
+        $result = $null
+        $jsonStart = $text.IndexOf('{')
+        if ($jsonStart -ge 0) {
+            try { $result = $text.Substring($jsonStart) | ConvertFrom-Json } catch {}
+        }
+        if (-not $result -or -not $result.ok) {
+            Write-Warn2 "shortcut cleanup failed: $text"
+        } else {
+            $cleaned = 0
+            foreach ($r in @($result.results)) {
+                $leaf = Split-Path ([string]$r.path) -Leaf
+                if ($r.ok) { $cleaned++; Write-Ok "$leaf -> debug port removed" }
+                else { Write-Warn2 "$leaf : $($r.error)" }
+            }
+            if ($cleaned -eq 0) { Write-Warn2 "no client shortcut was cleaned" }
+        }
+    } else {
+        Write-Warn2 "Shortcuts were left as they are (they still pass the debug port)."
+        Write-Host "  To strip the debug port too, rerun with: .\enable-seamless.ps1 -Uninstall -CleanShortcuts"
+    }
     Write-Host ""
     exit 0
 }

@@ -63,8 +63,11 @@ if ($inj.Count -eq 0) {
         Write-Host "                            Run .\start-injector.ps1 - it stops the others first." -ForegroundColor Red
     }
 }
-$portOpen = Test-LocalPort 9222
-Write-Host "  CDP 127.0.0.1:9222      : $(if ($portOpen) { 'open' } else { 'closed - launch client via a patched shortcut' })" -ForegroundColor $(if ($portOpen) { "Green" } else { "Yellow" })
+# 端口跟着安装器走：state.json 的 debugPort 才是生效值（没有记录才回退 9222）
+$DebugPort = Get-StoredDebugPort -StatePath $StatePath
+if ($DebugPort -le 0) { $DebugPort = 9222 }
+$portOpen = Test-LocalPort $DebugPort
+Write-Host (("  CDP 127.0.0.1:$DebugPort").PadRight(26) + ": " + $(if ($portOpen) { 'open' } else { 'closed - launch client via a patched shortcut' })) -ForegroundColor $(if ($portOpen) { "Green" } else { "Yellow" })
 
 # --- seamless startup -----------------------------------------------------
 Write-Host ""

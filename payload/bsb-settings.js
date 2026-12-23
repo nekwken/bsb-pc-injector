@@ -17,7 +17,7 @@
         }
         return 0;
     }
-    const SELF_VERSION = "0.4.8";
+    const SELF_VERSION = "0.5.1";
 
     // Re-mounting is idempotent (ensureCatalog reuses #bsb-catalog-item), so a
     // newer build is allowed to take over a page that already runs an older one.
@@ -36,22 +36,58 @@
         filler: { color: "#7300ff", label: "离题闲聊" },
         music_offtopic: { color: "#ff9900", label: "非音乐部分" },
         poi_highlight: { color: "#ff1684", label: "精彩时刻" },
+        jumpscare: { color: "#2bd9a6", label: "惊吓片段" },
+        aigc: { color: "#7f9bff", label: "AI 生成内容" },
         padding: { color: "#c0c0c0", label: "填充片段" }
     };
+
+    // 旧默认节点（bsbsb.top 系）2026-12 已停服：从 localStorage 继承来的死地址要迁移掉
+    const RETIRED_API_HOSTS = ["www.bsbsb.top", "bsbsb.top", "bsbsb.cc", "103.236.70.57"];
+    function apiHostOf(value) {
+        return String(value == null ? "" : value)
+            .replace(/^[a-z][a-z0-9+.-]*:\/\//i, "")
+            .split("/")[0]
+            .split(":")[0]
+            .toLowerCase();
+    }
+    // 修复 "https:/host" / "host" 这类常见的手写错误；无法解析时返回空串
+    function repairBaseUrl(value) {
+        let s = String(value == null ? "" : value).trim();
+        if (!s) return "";
+        if (/^\/\//.test(s)) s = "https:" + s;
+        const m = s.match(/^([a-z][a-z0-9+.-]*):(\/*)(.*)$/i);
+        if (m) {
+            const scheme = m[1].toLowerCase();
+            if (scheme !== "http" && scheme !== "https") return "";
+            s = scheme + "://" + m[3];
+        } else {
+            s = "https://" + s;
+        }
+        const rest = s.slice(s.indexOf("://") + 3);
+        const cut = rest.search(/[\/?#]/);
+        const host = cut < 0 ? rest : rest.slice(0, cut);
+        if (!host) return "";
+        let tail = cut < 0 ? "" : rest.slice(cut);
+        tail = tail.split("#")[0].split("?")[0].replace(/\/+$/, "");
+        return s.slice(0, s.indexOf("://") + 3) + host + tail;
+    }
 
     function loadConfig() {
         const base = {
             enabled: true,
-            apiBase: "https://www.bsbsb.top",
+            apiBase: "https://bsb.nkbe.top",
+            apiBases: ["https://bsb.prts.cc", "https://bsb.mugendaimewtype.com"],
             originHeader: "electron-bsb-patcher",
-            xExtVersion: "0.2.0",
+            xExtVersion: "0.5.1",
+            sendViewPing: false,
             minVotes: 0,
             showBadge: false,
             showSkipNotice: true,
             categories: {
                 sponsor: true, selfpromo: true, exclusive_access: false,
                 interaction: true, poi_highlight: false, intro: true, outro: true,
-                preview: true, padding: true, filler: true, music_offtopic: true
+                preview: true, padding: true, filler: true, music_offtopic: true,
+                jumpscare: true, aigc: true
             },
             actionPreferences: { skip: true, mute: true, full: false, poi: false },
             skipBufferSec: 0.15,
@@ -63,6 +99,14 @@
         const cfg = Object.assign({}, base, host, saved);
         cfg.categories = Object.assign({}, base.categories, (host && host.categories) || {}, (saved && saved.categories) || {});
         cfg.actionPreferences = Object.assign({}, base.actionPreferences, (host && host.actionPreferences) || {}, (saved && saved.actionPreferences) || {});
+        const apiHost = apiHostOf(repairBaseUrl(cfg.apiBase));
+        cfg.apiBase = apiHost && RETIRED_API_HOSTS.indexOf(apiHost) < 0
+            ? repairBaseUrl(cfg.apiBase)
+            : base.apiBase;
+        cfg.apiBases = (Array.isArray(cfg.apiBases) ? cfg.apiBases : []).map(repairBaseUrl).filter(function (b) {
+            const h = apiHostOf(b);
+            return !!h && RETIRED_API_HOSTS.indexOf(h) < 0;
+        });
         return cfg;
     }
 
@@ -165,14 +209,14 @@
         panel.innerHTML =
             '<div class="bsb-settings-section">' +
             "<h2>空降助手（BilibiliSponsorBlock）</h2>" +
-            '<div class="muted">版本 ' + ver + " · 客户端运行时注入 · 数据源 bsbsb.top</div>" +
+            '<div class="muted">版本 ' + ver + " · 客户端运行时注入 · 数据源 Re:BilibiliSponsorBlock 联邦节点（赞助片段由社区标注）</div>" +
             '<div class="row"><label class="ck"><input type="checkbox" id="bsb-cfg-enabled"' + (cfg.enabled ? " checked" : "") + " /> 启用片段跳过/静音</label></div>" +
             '<div class="sec"><h3>跳过的类别</h3><div class="row" id="bsb-cfg-cats">' + cats + "</div></div>" +
             '<div class="sec"><h3>动作</h3><div class="row">' +
             '<label class="ck"><input type="checkbox" id="bsb-act-skip"' + (cfg.actionPreferences.skip !== false ? " checked" : "") + " /> 跳过</label>" +
             '<label class="ck"><input type="checkbox" id="bsb-act-mute"' + (cfg.actionPreferences.mute !== false ? " checked" : "") + " /> 静音</label>" +
-            '<label class="ck"><input type="checkbox" id="bsb-act-full"' + (cfg.actionPreferences.full ? " checked" : "") + " /> 整段标签</label>" +
-            '<label class="ck"><input type="checkbox" id="bsb-act-poi"' + (cfg.actionPreferences.poi ? " checked" : "") + " /> 精彩时刻(poi)</label>" +
+            '<label class="ck"><input type="checkbox" id="bsb-act-full"' + (cfg.actionPreferences.full ? " checked" : "") + " /> 整段标记（仅展示）</label>" +
+            '<label class="ck"><input type="checkbox" id="bsb-act-poi"' + (cfg.actionPreferences.poi ? " checked" : "") + " /> 高光 poi（仅展示）</label>" +
             "</div></div>" +
             '<div class="sec"><h3>高级</h3>' +
             '<div class="row"><label>API 地址 <input type="text" id="bsb-cfg-api" value="' + (cfg.apiBase || "") + '" /></label></div>' +

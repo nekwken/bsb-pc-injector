@@ -11,7 +11,10 @@ import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
-const PORT = Number(process.env.BSB_CDP_PORT || 9222);
+const STATE_DIR = path.join(process.env.LOCALAPPDATA || "", "bsb-client-patcher");
+// 端口跟着安装器走：登录自启时环境变量里通常没有 BSB_CDP_PORT，
+// state.json 的 debugPort 才是「启动方式」页里生效的那个端口。
+const PORT = Number(process.env.BSB_CDP_PORT) || readStateDebugPort() || 9222;
 const PAYLOAD_DIR = process.env.BSB_PAYLOAD_DIR || path.join(ROOT, "payload");
 const CONFIG_CANDIDATES = [
   path.join(process.env.LOCALAPPDATA || "", "bsb-client-patcher", "bsb-config.json"),
@@ -21,9 +24,11 @@ const POLL_MS = 1500;          // idle poll
 const POLL_FAST_MS = 300;      // while a page still needs injecting
 const DEBUG = process.env.BSB_DEBUG === "1";
 const LOG_FILE = process.env.BSB_LOG_FILE || "";
-const COMMAND_FILE = path.join(process.env.LOCALAPPDATA || "", "bsb-client-patcher", "command.json");
-const LIVE_CONFIG_FILE = path.join(process.env.LOCALAPPDATA || "", "bsb-client-patcher", "live-config.json");
+const COMMAND_FILE = path.join(STATE_DIR, "command.json");
+const LIVE_CONFIG_FILE = path.join(STATE_DIR, "live-config.json");
+const LIVE_PAGES_FILE = path.join(STATE_DIR, "live-pages.json");
 let lastLiveDump = 0;
+let lastPagesDump = 0;
 
 /** Console output is useless when launched hidden at logon, so mirror to a file. */
 function logToFile(line) {
@@ -44,6 +49,23 @@ function log(...args) {
   const line = `[${t}] [bsb-injector] ${args.join(" ")}`;
   console.log(line);
   logToFile(line);
+}
+
+/**
+ * Read the debug port the installer persisted. Order matches get-state:
+ * state.json `debugPort`, then the legacy launcherArgs flag, else 0 (caller falls back).
+ * Any read/parse error must be harmless: an unreadable state.json cannot stop injection.
+ */
+function readStateDebugPort() {
+  try {
+    const st = JSON.parse(fs.readFileSync(path.join(STATE_DIR, "state.json"), "utf8"));
+    const direct = Number(st && st.debugPort);
+    if (Number.isFinite(direct) && direct > 0) return direct;
+    const m = String((st && st.launcherArgs) || "").match(/--remote-debugging-port=(\d+)/);
+    return m ? Number(m[1]) : 0;
+  } catch (_) {
+    return 0;
+  }
 }
 
 /**
@@ -71,6 +93,67 @@ async function dumpLiveConfig(list) {
       return;
     } catch (_) {}
   }
+}
+
+/**
+ * What the installer overview shows per open page. Globals are the ones the
+ * payload actually installs: window.__bsbUI (bsb-ui.js), window.__BSB_HOST__
+ * (host info set below), window.__bsb (bsb-content.js). Missing = null.
+ */
+const PAGE_SNAPSHOT_EXPR =
+  "(function(){try{" +
+  "var api=window.__bsb||null;" +
+  "var vid=api&&(api.videoId||api.bvid)||null;" +
+  "if(vid&&typeof vid!=='string')vid=vid.bvid||null;" +   // videoId is {bvid,cid}
+  "return{" +
+  "ui:(window.__bsbUI&&window.__bsbUI.version)||null," +
+  "content:(window.__BSB_HOST__&&window.__BSB_HOST__.version)||null," +
+  "bvid:vid||null," +
+  "button:document.querySelectorAll('.bsb-ctrl-btn').length," +
+  "segs:document.querySelectorAll('#bsb-preview-bar .seg').length};" +
+  "}catch(e){return null}})()";
+
+/** Local time with offset, e.g. 2026-12-08T23:59:00+08:00 (matches state.json style). */
+function localIsoStamp() {
+  const d = new Date();
+  const p2 = (n) => String(n).padStart(2, "0");
+  const off = -d.getTimezoneOffset();
+  const sign = off >= 0 ? "+" : "-";
+  const abs = Math.abs(off);
+  return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}` +
+    `T${p2(d.getHours())}:${p2(d.getMinutes())}:${p2(d.getSeconds())}` +
+    `${sign}${p2(Math.floor(abs / 60))}:${p2(abs % 60)}`;
+}
+
+/**
+ * Snapshot the open pages for the installer (it cannot talk CDP itself), written
+ * every 10s like live-config.json. A page that times out or fails is skipped and
+ * never breaks the injection loop; zero pages still writes the file (empty array)
+ * so the UI can tell "injector alive, no client page" from "no snapshot yet".
+ */
+async function dumpLivePages(list) {
+  const now = Date.now();
+  if (now - lastPagesDump < 10000) return;
+  lastPagesDump = now;
+  const pages = [];
+  for (const t of list) {
+    if (!t.webSocketDebuggerUrl || !isInjectableTarget(t)) continue;
+    try {
+      const raw = await evaluate(t.webSocketDebuggerUrl, PAGE_SNAPSHOT_EXPR, 2500);
+      const info = raw && raw.result && raw.result.value;
+      if (!info) continue;
+      pages.push({
+        kind: /player\.html/i.test(t.url || "") ? "player" : "index",
+        url: t.url || "",
+        ui: typeof info.ui === "string" ? info.ui : null,
+        content: typeof info.content === "string" ? info.content : null,
+        bvid: typeof info.bvid === "string" ? info.bvid : null,
+        button: Number(info.button) || 0,
+        segs: Number(info.segs) || 0
+      });
+    } catch (_) {}   // one stuck page must not affect the others / the injection loop
+  }
+  try { fs.writeFileSync(LIVE_PAGES_FILE, JSON.stringify({ updatedAt: localIsoStamp(), port: PORT, pages })); } catch (_) {}
 }
 
 async function runCommand(list, cmd) {
@@ -247,7 +330,7 @@ function fetchJson(url) {
   });
 }
 
-function evaluate(wsUrl, expression) {
+function evaluate(wsUrl, expression, timeoutMs = 8000) {
   return new Promise((resolve, reject) => {
     let settled = false;
     const done = (fn, arg) => {
@@ -265,7 +348,7 @@ function evaluate(wsUrl, expression) {
     const timer = setTimeout(() => {
       try { ws.close(); } catch {}
       done(reject, new Error("cdp timeout"));
-    }, 8000);
+    }, timeoutMs);
     ws.addEventListener("open", () => {
       ws.send(JSON.stringify({
         id,
@@ -482,6 +565,7 @@ async function main() {
     } catch (_) {}
 
     await dumpLiveConfig(list);
+    await dumpLivePages(list);
 
     // commands dropped by the installer app
     try {
@@ -512,7 +596,7 @@ process.on("unhandledRejection", (e) => {
   if (DEBUG) log("unhandled", e);
 });
 
-log("starting...");
+log("starting... cdp port", PORT);
 main().catch((e) => {
   log("fatal", e && e.message);
   process.exit(1);

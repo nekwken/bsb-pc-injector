@@ -12,7 +12,7 @@
     if (window.__BSB_UI_LOADED__) return;
     window.__BSB_UI_LOADED__ = true;
 
-    const VERSION = "0.4.8";
+    const VERSION = "0.5.1";
 
     try {
         const badge = document.getElementById("bsb-status-badge");
@@ -33,12 +33,21 @@
         filler: { color: "#7300ff", label: "离题闲聊" },
         music_offtopic: { color: "#ff9900", label: "非音乐部分" },
         poi_highlight: { color: "#ff1684", label: "精彩时刻" },
+        jumpscare: { color: "#2bd9a6", label: "惊吓片段" },
+        aigc: { color: "#7f9bff", label: "AI 生成内容" },
         padding: { color: "#c0c0c0", label: "填充片段" }
     };
-    const ACTION_LABEL = { skip: "跳过", mute: "静音", full: "整段标签", poi: "高光" };
+    const ACTION_LABEL = { skip: "跳过", mute: "静音", full: "整段标记", poi: "高光" };
 
     function catInfo(c) {
         return CATEGORY[c] || { color: "#00d400", label: c || "片段" };
+    }
+
+    /** 色条只画真实区间：full/poi 标签（含零长度）只进面板列表。 */
+    function isDrawableSegment(seg) {
+        const api = window.__BSB_API;
+        if (api && api.isRenderableSegment) return api.isRenderableSegment(seg);
+        return !!(seg && seg.isLabel !== true && seg.end > seg.start);
     }
 
     function fmtTime(t) {
@@ -263,13 +272,14 @@
         if (!host) return;
         const dur = getDuration();
         const sig = (segments || []).map(function (s) {
-            return [s.start, s.end, s.category, s.actionType].join(":");
+            return [s.start, s.end, s.category, s.actionType, s.isLabel ? 1 : 0].join(":");
         }).join("|") + "@" + Math.round(dur);
         if (sig === lastPreviewSig && host.childElementCount > 0) return;
         lastPreviewSig = sig;
         host.innerHTML = "";
         if (!segments || !segments.length || !dur) return;
         segments.forEach(function (seg) {
+            if (!isDrawableSegment(seg)) return;
             const meta = catInfo(seg.category);
             const el = document.createElement("div");
             el.className = "seg";
@@ -516,11 +526,15 @@
             segs.forEach(function (seg, i) {
                 const meta = catInfo(seg.category);
                 const action = ACTION_LABEL[seg.actionType] || seg.actionType;
+                // full/poi 是标签：不显示区间，只显示时间点或「整段」
+                const timeText = seg.isLabel
+                    ? (seg.actionType === "full" ? "整段" : fmtTime(seg.start))
+                    : fmtTime(seg.start) + "-" + fmtTime(seg.end);
                 html +=
                     '<div class="seg-item" data-i="' + i + '">' +
                     '<span class="swatch" style="background:' + meta.color + '"></span>' +
                     "<span>" + meta.label + " · " + action + "</span>" +
-                    '<span class="time">' + fmtTime(seg.start) + "-" + fmtTime(seg.end) + "</span>" +
+                    '<span class="time">' + timeText + "</span>" +
                     "</div>";
             });
         }

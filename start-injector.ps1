@@ -54,6 +54,14 @@ if (-not (Test-Path (Join-Path $payload "bsb-content.js"))) {
 
 $env:BSB_PAYLOAD_DIR = $payload
 $env:BSB_DEBUG = if ($env:BSB_DEBUG) { $env:BSB_DEBUG } else { "0" }
+
+# 端口跟着安装器走：state.json 的 debugPort 才是「启动方式」页里生效的那个。
+# 环境变量优先（临时调试可以直接 $env:BSB_CDP_PORT='xxxx' 覆盖）。
+if (-not $env:BSB_CDP_PORT) {
+    $storedPort = Get-StoredDebugPort -StatePath (Join-Path (Get-StateRoot) "state.json")
+    if ($storedPort -gt 0) { $env:BSB_CDP_PORT = "$storedPort" }
+}
+$cdpPort = if ($env:BSB_CDP_PORT) { $env:BSB_CDP_PORT } else { '9222' }
 $script = Join-Path $PatcherRoot "runtime\injector.mjs"
 
 if ($Background) {
@@ -66,7 +74,7 @@ if ($Background) {
     Write-Host "  node:    $node"
     Write-Host "  payload: $payload"
     Write-Host "  script:  $script"
-    Write-Host "  cdp:     127.0.0.1:9222"
+    Write-Host "  cdp:     127.0.0.1:$cdpPort"
     Write-Host ""
     Write-Host "Open the client normally - every client shortcut carries the debug port." -ForegroundColor Yellow
 }

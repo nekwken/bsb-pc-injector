@@ -25,6 +25,9 @@ node_modules/
 # 工具状态（mimosa 安全扫描的账本/历史，64MB，与本项目无关）
 .mimosa/
 
+# 工具状态（DSH 会话的接手/审计物料，不随仓库分发）
+.dsh-scratch/
+
 # 临时文件
 *.log
 *.tmp

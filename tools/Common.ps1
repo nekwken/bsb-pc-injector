@@ -16,6 +16,35 @@ function Get-StateRoot {
     return (Join-Path $local "bsb-client-patcher")
 }
 
+function Get-StoredDebugPort {
+    <#
+      .SYNOPSIS
+        state.json 里记录的 CDP 调试端口；没有记录 / state.json 损坏时返回 0。
+      .DESCRIPTION
+        安装器把「启动方式」页里生效的端口写进 state.json 的 debugPort；
+        更早的 state.json 只有 launcherArgs 里的 --remote-debugging-port=。
+        注入器与各启动脚本都以这个值为准，调用方自己给 9222 兜底。
+    #>
+    [CmdletBinding()]
+    param([string]$StatePath)
+
+    if (-not $StatePath) { $StatePath = Join-Path (Get-StateRoot) "state.json" }
+    if (-not (Test-Path $StatePath)) { return 0 }
+    try {
+        $st = Get-Content $StatePath -Raw -Encoding UTF8 | ConvertFrom-Json
+    } catch {
+        return 0
+    }
+    $port = 0
+    try { $port = [int]$st.debugPort } catch { $port = 0 }
+    if ($port -le 0 -and $st.launcherArgs) {
+        $m = [regex]::Match([string]$st.launcherArgs, '--remote-debugging-port=(\d+)')
+        if ($m.Success) { $port = [int]$m.Groups[1].Value }
+    }
+    if ($port -le 0 -or $port -gt 65535) { return 0 }
+    return $port
+}
+
 function Find-Node {
     if ($env:MIMO_NODE -and (Test-Path $env:MIMO_NODE)) { return $env:MIMO_NODE }
     $cmd = Get-Command node -ErrorAction SilentlyContinue

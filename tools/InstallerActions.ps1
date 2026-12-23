@@ -19,7 +19,7 @@ param(
     [Parameter(Mandatory = $true)]
     [ValidateSet('get-state', 'shortcut-args', 'autostart', 'injector-start', 'injector-stop', 'open-path', 'diagnostics',
         'patch', 'update-plugin', 'pick-path', 'config-save', 'plugin-check', 'plugin-auto',
-        'client-scan', 'client-set')]
+        'client-scan', 'client-set', 'run-script')]
     [string]$Action,
 
     [string]$Port = '9222',
@@ -179,6 +179,72 @@ function Get-UpdateState {
     return $info
 }
 
+function Get-DebugPort {
+    <#
+      当前生效的 CDP 调试端口：state.json 的 debugPort → launcherArgs 正则 → 9222。
+      state.json 损坏时当作没记录（不能因为一个坏文件让状态页整页报错）。
+    #>
+    $port = Get-StoredDebugPort -StatePath $StatePath
+    if ($port -gt 0) { return $port }
+    return 9222
+}
+
+function Set-StateDebugPort {
+    <#
+      把生效中的调试端口落盘（保留 state.json 的其它字段，同 client-set 的读改写方式）。
+      注入器和托盘都从这里读端口，所以「启动方式」页一改就必须写。
+    #>
+    [CmdletBinding()]
+    param([int]$DebugPort)
+
+    if ($DebugPort -le 0 -or $DebugPort -gt 65535) { return }
+    $st = [ordered]@{ mode = "cdp-runtime" }
+    if (Test-Path $StatePath) {
+        try {
+            $old = Get-Content $StatePath -Raw -Encoding UTF8 | ConvertFrom-Json
+            foreach ($prop in $old.PSObject.Properties) { $st[$prop.Name] = $prop.Value }
+        } catch {}
+    }
+    $st.debugPort = $DebugPort
+    [System.IO.File]::WriteAllText($StatePath, ($st | ConvertTo-Json -Depth 6), (New-Object System.Text.UTF8Encoding $false))
+}
+
+function Get-LivePages {
+    <#
+      注入器每 10 秒写一份页面快照（live-pages.json），这里只负责读给界面。
+      ok=false 表示读不到快照（注入器没跑 / 还没写），pages 为空不代表 ok=false。
+    #>
+    $info = [ordered]@{ ok = $false; updatedAt = $null; pages = @() }
+    $p = Join-Path $StateRoot "live-pages.json"
+    if (-not (Test-Path $p)) { return $info }
+    try {
+        $raw = Get-Content $p -Raw -Encoding UTF8 | ConvertFrom-Json
+    } catch {
+        return $info
+    }
+    $pages = @()
+    foreach ($page in @($raw.pages)) {
+        if ($null -eq $page) { continue }
+        $button = 0
+        $segs = 0
+        try { $button = [int]$page.button } catch {}
+        try { $segs = [int]$page.segs } catch {}
+        $pages += [ordered]@{
+            kind    = [string]$page.kind
+            url     = [string]$page.url
+            ui      = $(if ($null -ne $page.ui) { [string]$page.ui } else { $null })
+            content = $(if ($null -ne $page.content) { [string]$page.content } else { $null })
+            bvid    = $(if ($null -ne $page.bvid) { [string]$page.bvid } else { $null })
+            button  = $button
+            segs    = $segs
+        }
+    }
+    $info.ok = $true
+    $info.updatedAt = $(if ($null -ne $raw.updatedAt) { [string]$raw.updatedAt } else { $null })
+    $info.pages = @($pages)
+    return $info
+}
+
 function Get-ClientInfo {
     <#
       state.json 里的位置无效时自动扫描（进程路径 → 注册表 → 常见路径 → 磁盘）。
@@ -318,6 +384,7 @@ function Invoke-Action {
                 now       = (Get-Date).ToString('s')
                 stateRoot = $StateRoot
                 admin     = (Test-IsAdmin)
+                port      = (Get-DebugPort)
                 client    = Get-ClientInfo
                 payload   = Get-PayloadInfo
                 injector  = [ordered]@{
@@ -332,15 +399,21 @@ function Invoke-Action {
                 updateInfo = (Get-UpdateState)
                 autostart = [ordered]@{ enabled = [bool](Get-InjectorAutostart); command = (Get-InjectorAutostart) }
                 shortcuts = @(Get-ShortcutInfo)
+                live      = Get-LivePages
             }
         }
 
         'shortcut-args' {
+            # 端口要先进快捷方式的命令行、再落盘成 state.json 的 debugPort：必须是合法整数
+            $portNum = 0
+            if (-not [int]::TryParse($Port, [ref]$portNum) -or $portNum -lt 1 -or $portNum -gt 65535) {
+                throw "invalid port: $Port"
+            }
             $wsh = New-Object -ComObject WScript.Shell
             $client = Get-ClientInfo
             $all = Get-BilibiliShortcutPaths -ExePath $client.exePath
             $targets = if ($Paths -and $Paths.Count) { $Paths } else { $all }
-            $newArgs = "--remote-debugging-port=$Port --remote-allow-origins=*"
+            $newArgs = "--remote-debugging-port=$portNum --remote-allow-origins=*"
 
             # machine-wide shortcuts (C:\ProgramData) can only be written elevated
             $machine = @($targets | Where-Object { $_ -like '*ProgramData*' })
@@ -364,13 +437,13 @@ function Invoke-Action {
             $elevation = 'not-needed'
             if ($machine.Count -and -not $Elevated) {
                 if (Test-IsAdmin) {
-                    $childArgs = @('-Action', 'shortcut-args', '-Port', "$Port") + (Get-QuotedPathArgs -Paths $machine)
+                    $childArgs = @('-Action', 'shortcut-args', '-Port', "$portNum") + (Get-QuotedPathArgs -Paths $machine)
                     if (-not $Remove) { $childArgs += '-AllowOrigins' }
                     if ($Remove) { $childArgs += '-Remove' }
                     $r = Invoke-Elevated -ChildArgs $childArgs
                     $elevation = 'already-admin'
                 } else {
-                    $childArgs = @('-Action', 'shortcut-args', '-Port', "$Port") + (Get-QuotedPathArgs -Paths $machine)
+                    $childArgs = @('-Action', 'shortcut-args', '-Port', "$portNum") + (Get-QuotedPathArgs -Paths $machine)
                     if (-not $Remove) { $childArgs += '-AllowOrigins' }
                     if ($Remove) { $childArgs += '-Remove' }
                     $r = Invoke-Elevated -ChildArgs $childArgs
@@ -391,6 +464,13 @@ function Invoke-Action {
                         $done += [pscustomobject]@{ path = $l; ok = $false; error = $_.Exception.Message }
                     }
                 }
+            }
+
+            # 端口真的应用上去了才落盘（注入器/托盘都从 state.json 的 debugPort 读端口）。
+            # 提权子进程不写：提权后 LOCALAPPDATA 可能不是同一个用户目录，由父进程统一写。
+            $applied = @($done | Where-Object { $_.ok })
+            if (-not $Remove -and -not $Elevated -and $applied.Count) {
+                try { Set-StateDebugPort -DebugPort $portNum } catch {}
             }
 
             return [ordered]@{
@@ -625,7 +705,17 @@ function Invoke-Action {
     }
 }
 
-$result = Invoke-Action -Action $Action
+try {
+    $result = Invoke-Action -Action $Action
+} catch {
+    # 提权子进程只能通过 -OutFile 把结果交回来：失败时也要写一份 JSON，
+    # 否则父进程的 Invoke-Elevated 只会报「elevated run produced no result」，真实错误全丢。
+    if ($OutFile) {
+        $err = [ordered]@{ ok = $false; error = $_.Exception.Message } | ConvertTo-Json -Depth 8 -Compress
+        try { [System.IO.File]::WriteAllText($OutFile, $err, (New-Object System.Text.UTF8Encoding $false)) } catch {}
+    }
+    throw
+}
 $json = $result | ConvertTo-Json -Depth 8 -Compress
 if ($OutFile) {
     [System.IO.File]::WriteAllText($OutFile, $json, (New-Object System.Text.UTF8Encoding $false))

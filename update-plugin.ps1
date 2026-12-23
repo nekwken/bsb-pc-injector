@@ -206,6 +206,26 @@ function Install-Payload {
     Write-Step "安装 payload v$Version -> $PayloadRuntime"
     if (Test-Path $PayloadRuntime) { Remove-Item -Recurse -Force $PayloadRuntime }
     Copy-Item -Recurse -Force $FromDir $PayloadRuntime
+
+    # 日用安装版（安装根目录有 installed.json）的注入器读取的是随包 payload（bin 同级的 payload/），
+    # 更新时必须一起同步，否则安装器/托盘点了更新、运行中的注入器却还在读旧文件。
+    $installedMarker = Join-Path $PatcherRoot "installed.json"
+    $bundledPayload = Join-Path $PatcherRoot "payload"
+    if ((Test-Path $installedMarker) -and (Test-Path $bundledPayload)) {
+        $fromFull = [System.IO.Path]::GetFullPath($FromDir).TrimEnd('\')
+        $bundledFull = [System.IO.Path]::GetFullPath($bundledPayload).TrimEnd('\')
+        if ($fromFull -ne $bundledFull) {
+            Write-Step "同步日用版随包 payload -> $bundledPayload"
+            Remove-Item -Recurse -Force $bundledPayload
+            Copy-Item -Recurse -Force $FromDir $bundledPayload
+            try {
+                $inst = Get-Content $installedMarker -Raw -Encoding UTF8 | ConvertFrom-Json
+                $inst | Add-Member -NotePropertyName payloadVersion -NotePropertyValue $Version -Force
+                $inst | Add-Member -NotePropertyName lastPayloadUpdate -NotePropertyValue (Get-Date).ToString("o") -Force
+                [System.IO.File]::WriteAllText($installedMarker, ($inst | ConvertTo-Json -Depth 6), (New-Object System.Text.UTF8Encoding $false))
+            } catch {}
+        }
+    }
     Write-Ok "已安装 v$Version（注入器会在下一轮轮询自动热加载）"
 
     if (Test-Path $StatePath) {

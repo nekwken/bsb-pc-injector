@@ -1,8 +1,13 @@
 {
   "enabled": true,
-  "apiBase": "https://www.bsbsb.top",
+  "apiBase": "https://bsb.nkbe.top",
+  "apiBases": [
+    "https://bsb.prts.cc",
+    "https://bsb.mugendaimewtype.com"
+  ],
   "originHeader": "electron-bsb-patcher",
-  "xExtVersion": "0.1.0",
+  "xExtVersion": "0.5.1",
+  "sendViewPing": false,
   "minVotes": 0,
   "categories": {
     "sponsor": true,
@@ -10,6 +15,8 @@
     "exclusive_access": false,
     "interaction": true,
     "poi_highlight": false,
+    "jumpscare": true,
+    "aigc": true,
     "intro": true,
     "outro": true,
     "preview": true,

@@ -1,8 +1,8 @@
 {
   "name": "bsb-client-payload",
   "displayName": "BSB inject for Bilibili PC client",
-  "version": "0.4.8",
-  "bsbApiBase": "https://www.bsbsb.top",
+  "version": "0.5.1",
+  "bsbApiBase": "https://bsb.nkbe.top",
   "minClientVersion": "1.0.0",
   "targetClient": "bilibili-pc-electron",
   "injectStrategy": "cdp-runtime",
@@ -17,6 +17,6 @@
     "bsb-hooks.js",
     "bsb-preload.js"
   ],
-  "notes": "Control-bar BSB button (one stable instance, click toggles the floating panel) + 4px preview bar + skip notice + official settings page. No resident badge.",
+  "notes": "Control-bar BSB button (one stable instance, click toggles the floating panel) + 4px preview bar + skip notice + official settings page. No resident badge. Data source: Re:BilibiliSponsorBlock federation nodes (SponsorBlock v0.18 hash-prefix protocol).",
   "license": "GPL-3.0 (derived from hanydd/BilibiliSponsorBlock)"
 }

@@ -22,11 +22,14 @@ public partial class MainWindow : Window
     {
         ("sponsor", "广告", "#00d400"),
         ("selfpromo", "无偿推广", "#ffff00"),
+        ("exclusive_access", "品牌合作", "#010101"),
         ("interaction", "三连提醒", "#cc00ff"),
         ("intro", "开场动画", "#00ffff"),
         ("outro", "片尾鸣谢", "#0000ff"),
         ("preview", "预告回顾", "#008000"),
         ("filler", "离题闲聊", "#7300ff"),
+        ("jumpscare", "惊吓片段", "#2bd9a6"),
+        ("aigc", "AI 生成内容", "#7f9bff"),
         ("music_offtopic", "非音乐部分", "#ff9900"),
         ("poi_highlight", "精彩时刻", "#ff1684"),
         ("padding", "填充片段", "#c0c0c0")
@@ -36,7 +39,7 @@ public partial class MainWindow : Window
     {
         ("skip", "跳过"),
         ("mute", "静音"),
-        ("full", "整段标签"),
+        ("full", "整段标记"),
         ("poi", "高光")
     };
 
@@ -196,8 +199,13 @@ public partial class MainWindow : Window
         var injCount = Backend.Int(inj, "count");
         Paint(InjectorPill, InjectorDot, InjectorText, injCount > 0 ? $"运行中 · {injCount} 进程" : "未运行", injCount > 0 ? "ok" : "bad");
 
-        var portOpen = IsPortOpen(9222);
-        Paint(PortPill, PortDot, PortText, portOpen ? "已连接" : "未连接", portOpen ? "ok" : "warn");
+        // 端口跟着安装器走：get-state 的 port（state.json 的 debugPort）才是生效值
+        var port = Backend.Int(s, "port", 9222);
+        if (port <= 0 || port > 65535) port = 9222;
+        var portOpen = IsPortOpen(port);
+        Paint(PortPill, PortDot, PortText, (portOpen ? "已连接" : "未连接") + " · " + port, portOpen ? "ok" : "warn");
+        // 程序性回填输入框（PortBox 没有 TextChanged 回写）；用户正在键入时不要抢
+        if (!PortBox.IsKeyboardFocusWithin) PortBox.Text = port.ToString();
 
         var auto = Backend.Bool(Nested(s, "autostart"), "enabled");
         Paint(AutoPill, AutoDot, AutoText, auto ? "已启用" : "未启用", auto ? "ok" : "warn");
@@ -251,12 +259,16 @@ public partial class MainWindow : Window
     {
         PageList.Items.Clear();
         var live = Nested(_state, "live");
-        var pages = live.ValueKind == JsonValueKind.Object && live.TryGetProperty("pages", out var p) ? p : default;
+        // ok=false：注入器还没写页面快照（没在跑）；ok=true 页面为空：客户端没开或没带调试端口
+        var liveOk = Backend.Bool(live, "ok");
+        var pages = liveOk && live.ValueKind == JsonValueKind.Object && live.TryGetProperty("pages", out var p) ? p : default;
         if (pages.ValueKind != JsonValueKind.Array || pages.GetArrayLength() == 0)
         {
             PageList.Items.Add(new TextBlock
             {
-                Text = "没有检测到页面（客户端未运行或未带调试端口）",
+                Text = liveOk
+                    ? "没有检测到页面（客户端未运行或未带调试端口）"
+                    : "注入器未运行，尚未收到页面快照",
                 Foreground = (Brush)FindResource("FaintBrush")
             });
             return;
